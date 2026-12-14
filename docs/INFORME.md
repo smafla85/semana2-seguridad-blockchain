@@ -1,6 +1,6 @@
 # Informe de la práctica de la semana 2
 
-Autor o integrantes: Grupo 3
+Autor o integrantes: Grupo 3 — Leonardo Mafla Hidrobo, Luis Rimacuna, Andy Landazuri
 Fecha: 13 de diciembre de 2026
 Versión de Node.js: v24.15.0
 Identificador de entrega o commit: ver `git log -1` tras el commit de esta entrega
