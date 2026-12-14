@@ -5,3 +5,4 @@ cache/
 *.pem
 *.key
 .env
+.DS_Store

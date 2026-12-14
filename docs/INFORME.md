@@ -1,65 +1,86 @@
 # Informe de la práctica de la semana 2
 
-Autor o integrantes:
-Fecha:
-Versión de Node.js:
-Identificador de entrega o commit:
+Autor o integrantes: Grupo 3
+Fecha: 13 de diciembre de 2026
+Versión de Node.js: v24.15.0
+Identificador de entrega o commit: ver `git log -1` tras el commit de esta entrega
 
 ## Arquitectura y alcance
 
-Describa participantes, componentes y límites de confianza. Distinga la EVM local de los escenarios preparados de red y dependencias. Explique qué se conserva de la semana 1 y qué controles incorpora esta entrega.
+El piloto CacaoAndes continúa como una red privada permisionada simulada sobre una EVM local (Hardhat, chainId 31337), sin blockchain real desplegada ni transferencia de activos. Los participantes conceptuales siguen siendo productor, cooperativa, transportista y exportador, representados aquí por cuentas de prueba con cuatro roles técnicos: operador (registra despachos), seguridad (pausa y reanuda), administrador (configura roles e inicialización) y actualizador (autoriza cambios de implementación).
+
+El límite de confianza de esta entrega es doble. Por un lado, la **capa de interfaz**: una pasarela JSON-RPC local que solo expone métodos de consulta, exige credencial `Bearer` comparada con `timingSafeEqual`, valida origen y aplica un límite de solicitudes por sesión — el servicio original expuesto (`datos/configuraciones_rpc.json`, host `0.0.0.0`, sin autenticación, mezclando métodos de consulta con `admin_peers` y `personal_unlockAccount`) nunca se inicia; solo se audita su configuración objetivo. Por otro lado, la **capa de ejecución**: un contrato `RegistroV1`/`RegistroV2` desplegado detrás de un proxy UUPS (`ProxyRegistro`, ERC-1967), con roles, pausa, límites por operación/día/acumulado global, y una actualización controlada que debe conservar dirección, estado, roles y referencias ya usadas.
+
+De la semana 1 se conserva el contexto empresarial (CacaoAndes, trazabilidad entre organizaciones) y el enfoque de red privada permisionada, pero el trabajo es técnicamente independiente: no reutiliza archivos ni datos del Taller 1. Esta entrega incorpora, como controles nuevos, el endurecimiento de la interfaz RPC, la validación de una dependencia externa tipo oráculo (`validarDependencia`), y el patrón de actualización de contrato vía proxy con preservación de almacenamiento — ninguno de los cuales estaba presente en la semana 1.
+
+Es importante no sobrestatuir lo que demuestra el laboratorio: la ejecución EVM local no prueba consenso real entre organizaciones, los indicadores de red (`analizarRiesgos`) se calculan sobre datos de escenario preparados (no sobre una red en producción), y `pruebaValida` es un atributo de entrada ya resuelto, no una verificación criptográfica de un puente real.
 
 ## Aplicación de las siete tareas
 
 | Tarea | Requisito | Implementación | Comprobaciones relacionadas |
 |---|---|---|---|
-| 1 | Riesgos por recurso, identidad, pares y confirmación | | R01 a R04 |
-| 2 | Credencial, origen y métodos | | P01 a P04 y H01 a H04 |
-| 3 | Dependencias y vigencia | | D01 a D06 |
-| 4 | Validación elemental de operaciones | | C04 a C07 |
-| 5 | Registro, unicidad, límite diario y eventos | | C01 a C13 |
-| 6 | Actualización con rol y pausa | | U02 a U04 |
-| 7 | Límite global y configuración segura | | U05 a U09 |
+| 1 | Riesgos por recurso, identidad, pares y confirmación | `analizarRiesgos` agrupa el peso por operador antes de calcular el 51 % (`maximo*2 > total`, evita falsos positivos en empates exactos como 50/50); marca `IDENTIDADES_CONCENTRADAS` solo si hay más de un validador y todos comparten operador; `PARES_SIN_DIVERSIDAD` si hay menos de 2 proveedores distintos entre pares; `CONFIRMACION_INSUFICIENTE` si las confirmaciones observadas no alcanzan la política. Devuelve los códigos ordenados alfabéticamente. | R01 a R04 |
+| 2 | Credencial, origen y métodos | `autorizarRPC` compara `Bearer ${token}` con `timingSafeEqual` tras verificar igualdad de longitud (evita tanto el salto por longitudes distintas como una fuga de tiempo), luego exige origen exacto y método dentro de la lista permitida, en ese orden — el origen nunca sustituye a la credencial. | P01 a P04 y H01 a H04 |
+| 3 | Dependencias y vigencia | `validarDependencia` exige dominio de origen exacto y `pruebaValida === true`, nonce entero seguro estrictamente mayor al último recibido, edad entre 0 y el máximo permitido (inclusive), y al menos dos fuentes distintas, todas dentro de la lista autorizada. | D01 a D06 |
+| 4 | Validación elemental de operaciones | `ReglasOperativas.validarOperacion` rechaza en orden: referencia `bytes32(0)`, cantidad cero, cantidad por encima del límite por operación — antes de tocar cualquier estado. | C04 a C07 |
+| 5 | Registro, unicidad, límite diario y eventos | `registrar` aplica la biblioteca, rechaza referencias repetidas, calcula el día UTC (`block.timestamp/1 days`), verifica el acumulado diario, delega en `_comprobarLimiteExtra` (punto de extensión de V2), y solo entonces escribe `referencias`, `totalProcesado` y `procesadoPorDia`, emitiendo `OperacionRegistrada`. El orden garantiza que cualquier fallo revierta toda la transacción sin dejar escrituras ni logs parciales. | C01 a C13 |
+| 6 | Actualización con rol y pausa | `_authorizeUpgrade` llama primero `_checkRole(ACTUALIZADOR)` y después `_requirePaused()`, de modo que una cuenta sin el rol recibe el rechazo de permisos antes que el de estado. | U02 a U04 |
+| 7 | Límite global y configuración segura | `_comprobarLimiteExtra` en V2 rechaza primero `limiteGlobal == 0` (V2 aún no configurado) y después el exceso sobre el acumulado global, preservando las variables de V1 y agregando `limiteGlobal` al final del layout. | U05 a U09 |
 
 ## Registro de decisiones
 
 | Decisión | Alternativa | Justificación | Riesgo o limitación |
 |---|---|---|---|
-| Indicadores de red y confirmaciones | | | |
-| Métodos permitidos y autenticación RPC | | | |
-| Verificación y conservación de datos externos | | | |
-| Roles y responsabilidad administrativa | | | |
-| Límites por operación, día y acumulado global | | | |
-| Procedimiento de actualización | | | |
+| Indicadores de red y confirmaciones | Contar validadores o nodos en lugar de agrupar peso por operador | Agrupar por operador antes de calcular el umbral PoW evita el falso negativo de que varias identidades controladas por el mismo operador (v1, v2, v3 → todas "A" en el escenario elevado) aparenten descentralización | Los datos de propietario/proveedor son supuestos de entrada; en producción requieren una fuente verificable de identidad de operador |
+| Métodos permitidos y autenticación RPC | Autenticar solo por origen (CORS) | El Tema 2 de Clase 2 es explícito en que CORS no es autenticación; se exige credencial `Bearer` con comparación de tiempo constante además del origen y la lista de métodos | Un token filtrado sigue siendo válido hasta rotarlo; no hay mTLS ni identidad por cliente en este laboratorio |
+| Verificación y conservación de datos externos | Aceptar cualquier fuente que reporte el dato | Se exige un mínimo de 2 fuentes distintas y pertenecientes a una lista autorizada, replicando el enfoque anti-oráculo-único visto en el caso Nomad (Tema 2) | `validarDependencia` no persiste el nonce entre invocaciones; una arquitectura real necesita almacenarlo on-chain o en un registro confiable para impedir reutilización entre llamadas |
+| Roles y responsabilidad administrativa | Una sola cuenta con todos los permisos | Cuatro roles separados (operador/seguridad/administrador/actualizador) en cuentas distintas, validados en la inicialización (`ConfiguracionInvalida` si se repiten) | El administrador conserva la capacidad de gestionar roles sin multifirma ni demora temporal — sigue siendo un punto único de compromiso para la gobernanza |
+| Límites por operación, día y acumulado global | Límite único por operación sin acumulado | Tres capas de contención (800 por operación, 1.400 por día, 2.000 global) acotan el impacto de una cuenta operador comprometida incluso si logra varias transacciones válidas | El acumulado global no se reinicia nunca (a diferencia del diario) — requiere un proceso explícito de revisión/ampliación si el piloto crece |
+| Procedimiento de actualización | Actualizar sin pausa ni comparación de almacenamiento | Se exige pausa previa (`_requirePaused`) y rol de actualizador antes de autorizar el upgrade, más comparación automatizada de layout (`compararAlmacenamiento`) | Un rollback a V1 no está probado ni es automáticamente seguro si V2 ya escribió en el nuevo slot (`limiteGlobal`); no hay timelock que dé margen de reacción antes de que la actualización surta efecto |
 
 ## Evidencias
 
 | Requisito | Comando o prueba | Esperado | Obtenido | Archivo y lectura del resultado |
 |---|---|---|---|---|
-| Consulta y transacción | | | | |
-| Reversión con gas y sin logs | | | | |
-| Acceso sin rol y pausa | | | | |
-| Fronteras unitarias y diarias | | | | |
-| RPC autorizado y rechazado | | | | |
-| Dependencia no admitida | | | | |
-| Preservación del storage y roles | | | | |
-| Frontera global exacta | | | | |
+| Consulta y transacción | `node --test test/actividad.test.mjs` (C01, C02) | Registrar escribe storage y emite evento con gas > 0; `eth_call` no modifica estado ni avanza bloque | C01 y C02 OK | `evidencias/resultados.json` → casos C01/C02, `estado: "OK"` |
+| Reversión con gas y sin logs | C03 a C06, C09 | Toda reversión produce recibo `status 0`, `logs.length === 0`, gas consumido > 0, y no altera `totalProcesado` | Confirmado para rol faltante, cantidad cero, referencia vacía, exceso unitario y exceso diario | `evidencias/resultados.json` → casos C03–C06, C09 |
+| Acceso sin rol y pausa | C03, C11, C12 | Cuenta externa sin rol → `AccessControlUnauthorizedAccount`; pausa activa bloquea al operador; operador no puede pausar | 3/3 OK | `evidencias/resultados.json` → casos C03, C11, C12 |
+| Fronteras unitarias y diarias | C07, C10 | 800 exacto se acepta; 1.400 exacto se acepta y 1 unidad adicional se rechaza (`LimiteDiarioExcedido`) | 2/2 OK | `evidencias/resultados.json` → casos C07, C10 |
+| RPC autorizado y rechazado | P01–P04, H01–H04 | Credencial/origen/método correctos → 200; credencial incorrecta → 401; origen o método fuera de política → 403; límite de sesión → 429 | 8/8 OK | `evidencias/resultados.json` → casos P01–P04, H01–H04 |
+| Dependencia no admitida | D01–D06 | Se acepta solo con dominio correcto, prueba válida, nonce creciente, edad dentro de rango y ≥2 fuentes autorizadas distintas | 6/6 OK | `evidencias/resultados.json` → casos D01–D06 |
+| Preservación del storage y roles | U01, U03 | El layout de V2 conserva las 5 variables de V1 en el mismo slot/offset/tipo y agrega `limiteGlobal` al final; tras actualizar, dirección de proxy, código, total acumulado (1.300), roles y referencias (`BASE-1`) se conservan | `almacenamiento.compatible: true`; proxy y total idénticos antes/después | `evidencias/almacenamiento.json` y `evidencias/demostracion.json` → `antesActualizacion`/`despuesActualizacion` |
+| Frontera global exacta | U08 | 600+100 sobre un global de 2.000 (tras 1.300 previos) deja el acumulado exactamente en 2.000; 1 unidad más se rechaza (`LimiteGlobalExcedido`) | Acumulado final 2.000 confirmado; unidad adicional rechazada | `evidencias/demostracion.json` → `final.total: "2000"`; `evidencias/resultados.json` → caso U08 |
+
+Resultado global: **40/40 comprobaciones del caso** (`node scripts/ejecutar.mjs`) y **48/48 pruebas automáticas** (`node --test test/*.test.mjs`), 0 pendientes y 0 errores.
 
 ## Procedimiento de cambio
 
-Documente revisión de código y dependencias, comparación de almacenamiento, aprobación, pausa, actualización, configuración, pruebas y reanudación. Defina quién propone, quién autoriza y qué evidencia justifica detener el cambio o mantener la pausa. Analice qué se necesitaría para una sustitución posterior de implementación: no afirme que cualquier rollback sea automáticamente seguro.
+El flujo de actualización implementado sigue el orden: (1) revisión de la nueva implementación (`RegistroV2`) y de sus dependencias Solidity frente al contrato (`docs/CONTRATO.md`); (2) comparación automatizada del prefijo de almacenamiento (`compararAlmacenamiento`, ejecutada en el diagnóstico y en U01) para confirmar que `totalProcesado`, `limitePorOperacion`, `limiteDiario`, `procesadoPorDia` y `referencias` conservan slot, offset y tipo; (3) pausa del contrato por la cuenta de seguridad; (4) `upgradeToAndCall` ejecutado únicamente por la cuenta con rol ACTUALIZADOR, que primero valida el rol y después exige que el contrato esté pausado; (5) configuración de V2 (`initializeV2`) por el administrador, también durante la pausa, con la validación `global >= totalProcesado` para impedir fijar un límite global por debajo de lo ya acumulado; (6) reanudación por seguridad; (7) pruebas de regresión sobre los controles heredados (unitario, diario, pausa) más las nuevas (global).
+
+Quién propone el cambio (equipo de desarrollo) y quién lo autoriza (cuenta ACTUALIZADOR) están separados por diseño, pero en este piloto ambas decisiones de gobernanza (autorizar upgrade y configurar V2) dependen de cuentas administradas por el mismo consorcio, sin multifirma. La evidencia que justificaría detener el cambio es cualquier fallo en la comparación de almacenamiento o en las pruebas de regresión antes de reanudar — este laboratorio no reanuda automáticamente si `initializeV2` revierte. Un rollback posterior a V1 no debe asumirse seguro: si V2 ya aceptó operaciones que llevaron el acumulado por encima de lo que V1 sabría interpretar (V1 no tiene noción de `limiteGlobal`), una reversión de implementación dejaría el contrato con lógica que ignora una restricción que el consorcio ya había aprobado.
 
 ## Reflexión crítica
 
-1. ¿Por qué el indicador de mayoría PoW no debe aplicarse al número de cuentas de cualquier red?
-2. ¿Qué condiciones pueden favorecer Sybil, eclipse o decisiones prematuras ante reorganizaciones? ¿Qué no demuestran los datos preparados?
-3. ¿Qué protege una credencial RPC y qué no protege validar solamente el origen?
-4. ¿Qué garantías faltan al usar `pruebaValida` y nombres de fuentes como entradas preparadas?
-5. ¿Por qué una consulta `view` y una transacción revertida tienen efectos diferentes sobre inclusión y gas?
-6. ¿Qué debe conservarse además de la dirección del proxy al actualizar?
-7. ¿Qué poder conserva el administrador y qué aporta una multifirma o demora temporal?
-8. ¿Por qué pasar las 48 pruebas no equivale a una auditoría completa de una plataforma?
+1. **¿Por qué el indicador de mayoría PoW no debe aplicarse al número de cuentas de cualquier red?** El umbral del 51 % está definido sobre el **recurso que determina el consenso** (capacidad de cómputo en PoW), no sobre la cantidad de cuentas o identidades. En una EVM local, una red permisionada o un esquema PoS, el poder de decisión se vincula a otro recurso (configuración administrativa, voto autorizado, stake), por lo que aplicar el mismo umbral de peso de cómputo sería un indicador sin sentido fuera de su contexto — de ahí que `analizarRiesgos` condicione `POW_MAYORITARIO` estrictamente a `modelo === 'PoW'` (confirmado por el caso R03, donde el mismo peso concentrado no genera el código bajo modelo "permisionado").
+
+2. **¿Qué condiciones pueden favorecer Sybil, eclipse o decisiones prematuras ante reorganizaciones? ¿Qué no demuestran los datos preparados?** Favorecen Sybil la ausencia de una autoridad o recurso costoso que impida crear identidades baratas (aquí, varios "validadores" atribuidos al mismo operador); favorecen eclipse la baja diversidad de proveedores entre pares (`PARES_SIN_DIVERSIDAD`); favorecen decisiones prematuras ante reorganizaciones un número de confirmaciones exigido menor al que la política considera seguro (`CONFIRMACION_INSUFICIENTE`). Los datos preparados (`datos/escenarios.json`) son supuestos de entrada fijados para el ejercicio: no demuestran que esos ataques efectivamente ocurrieron, ni que los indicadores calculados correspondan a una red real en producción — son una fotografía de insumos, no una medición en vivo.
+
+3. **¿Qué protege una credencial RPC y qué no protege validar solamente el origen?** La credencial (`Bearer` comparado con `timingSafeEqual`) protege la **autenticación**: confirma que quien llama posee un secreto compartido. Validar solo el origen (encabezado `Origin`, similar a CORS) protege apenas una capa del navegador y es trivialmente falsificable por un cliente que no sea un navegador (un script, `curl`, otro servidor) — por eso el contrato exige credencial primero y el origen nunca sustituye esa verificación, tal como advierte el Tema 2 de Clase 2 sobre CORS.
+
+4. **¿Qué garantías faltan al usar `pruebaValida` y nombres de fuentes como entradas preparadas?** `pruebaValida` es un booleano ya resuelto en los datos del caso, no el resultado de verificar criptográficamente una prueba de inclusión o firma de un puente real; y los nombres de fuentes (`fuenteA`, `fuenteB`, etc.) no demuestran que esas fuentes sean operativamente independientes entre sí — podrían compartir infraestructura, proveedor o custodio, igual que advierte el Tema 2 sobre la independencia de oráculos. Una implementación real necesitaría la prueba criptográfica efectiva (p. ej. inclusión Merkle verificada) y criterios de independencia operacional verificables, no solo nombres distintos.
+
+5. **¿Por qué una consulta `view` y una transacción revertida tienen efectos diferentes sobre inclusión y gas?** Una consulta `view` vía `eth_call` (como en H04 y C02) se ejecuta localmente sobre el estado actual, no se incluye en ningún bloque, no genera recibo ni consume gas facturable al remitente, y no puede modificar el estado. Una transacción revertida (C03–C06, C09) sí se incluye en un bloque, genera un recibo con `status 0`, consume el gas ejecutado hasta el punto de reversión (que no se devuelve) y descarta tanto las escrituras como los eventos emitidos durante esa ejecución — por eso los casos de rechazo verifican explícitamente `logs.length === 0` y `gasUsed > 0n`.
+
+6. **¿Qué debe conservarse además de la dirección del proxy al actualizar?** Deben conservarse el **estado completo** (el acumulado `totalProcesado`, los límites configurados, las referencias ya marcadas como usadas) y los **roles asignados** — todo verificado explícitamente en U03 (comparando `antes`/`despues` del `estado()`) y en la comparación de almacenamiento (U01). Conservar solo la dirección pública sin verificar estos elementos dejaría una actualización "exitosa" que en realidad corrompe o pierde datos operativos críticos.
+
+7. **¿Qué poder conserva el administrador y qué aporta una multifirma o demora temporal?** El administrador conserva la capacidad de conceder/revocar roles (incluida la de sí mismo re-asignar el rol ACTUALIZADOR o SEGURIDAD) y de configurar V2 durante la pausa — poder suficiente para, en teoría, orquestar una actualización perjudicial actuando en colusión con la cuenta actualizadora. Una multifirma exigiría el acuerdo de múltiples partes independientes antes de ejecutar esas acciones administrativas, y una demora temporal (timelock) daría una ventana de tiempo para que terceros detecten y reaccionen ante un cambio de configuración indebido antes de que surta efecto — ninguno de los dos mecanismos está implementado en este piloto.
+
+8. **¿Por qué pasar las 48 pruebas no equivale a una auditoría completa de una plataforma?** Las pruebas verifican que el código implementado cumple exactamente las reglas especificadas en `docs/CONTRATO.md` bajo los escenarios considerados (incluyendo fronteras numéricas y casos negativos), pero no cubren necesariamente combinaciones no anticipadas de entradas, interacciones con contratos externos arbitrarios, ataques de reentrancia en funciones no incluidas en este alcance, ni la revisión de todas las estructuras de almacenamiento *namespaced* de las bibliotecas de OpenZeppelin (como aclara `compararAlmacenamiento` en su propio campo `alcance`). Una auditoría completa requeriría además análisis estático, pruebas de fuzzing, revisión manual independiente y verificación formal de invariantes, no solo la suite de pruebas fijada para este ejercicio.
 
 ## Recomendación y mejoras
 
-Emita una decisión sobre la continuación del piloto y proponga dos mejoras concretas. Vincule cada una con una evidencia, un responsable y el riesgo que reduce.
+**Decisión:** el piloto puede continuar como prueba de concepto interna de CacaoAndes con las funciones implementadas (40/40 comprobaciones del caso, 48/48 pruebas automáticas, preservación verificada del almacenamiento en la actualización), pero **no está listo para una operación empresarial real** sin abordar las dos limitaciones de gobernanza identificadas en la reflexión crítica (administrador sin contrapeso, ausencia de verificación criptográfica real de dependencias externas).
+
+**Mejora 1 — Multifirma y demora temporal para acciones administrativas y de actualización.** Vincular con: el caso U02 (que hoy solo exige rol + pausa, sin exigir múltiples aprobaciones) y la reflexión 7. Responsable propuesto: comité de gobernanza del consorcio (no una sola organización). Riesgo que reduce: que una única cuenta comprometida o una organización actuando sola pueda autorizar una actualización o reconfiguración de roles sin que las demás organizaciones del consorcio tengan oportunidad de objetar.
+
+**Mejora 2 — Persistencia verificable del nonce y prueba criptográfica real para `validarDependencia`.** Vincular con: los casos D01–D06 (hoy el nonce se recibe pero no se persiste entre llamadas) y la reflexión 4. Responsable propuesto: equipo de integración de oráculos/puentes. Riesgo que reduce: que un mensaje externo con un nonce válido pero no verificado criptográficamente (o un nonce reutilizado entre procesos que no comparten memoria) sea aceptado como si proviniera de una fuente genuinamente verificada e independiente.
